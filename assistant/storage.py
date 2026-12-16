@@ -169,3 +169,35 @@ class AssistantStorage:
             if q in r.title.lower():
                 return r
         return None
+
+    # -- Routines --
+
+    def list_routines(self) -> list[Routine]:
+        with self._lock:
+            return sorted(self._routines.values(), key=lambda r: (not r.builtin, r.name.lower()))
+
+    def get_routine(self, name: str) -> Routine | None:
+        with self._lock:
+            key = name.strip().lower()
+            if key in self._routines:
+                return self._routines[key]
+            for r_key, routine in self._routines.items():
+                if key in r_key or r_key in key:
+                    return routine
+            return None
+
+    def save_routine(self, routine: Routine) -> Routine:
+        with self._lock:
+            self._routines[routine.name.lower()] = routine
+            self._save()
+            return routine
+
+    def delete_routine(self, name: str) -> bool:
+        with self._lock:
+            key = name.strip().lower()
+            routine = self._routines.get(key)
+            if routine and not routine.builtin:
+                del self._routines[key]
+                self._save()
+                return True
+            return False
