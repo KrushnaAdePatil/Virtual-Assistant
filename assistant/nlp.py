@@ -494,3 +494,115 @@ class LocalCommandParser:
         cleaned = re.sub(r"\b(?:files?|documents?)\b", "", cleaned, flags=re.IGNORECASE).strip()
         return {"query": cleaned, "extension": extension, "folder": location_hint}
 
+
+# ---------------------------------------------------------------------------
+# Optional LLM Intent Planner & Conversational Responder
+# ---------------------------------------------------------------------------
+
+
+class LLMPlanner:
+    """Optional cloud LLM integration (Gemini or OpenAI) for complex intent planning."""
+
+    SYSTEM_PROMPT = (
+        "You are an AI desktop assistant planner. Convert the user's request into JSON with keys:\n"
+        '  "tasks": list of {"intent": <intent_name>, "params": <dict>}\n'
+        '  "reply": optional short friendly reply when no tool is needed.\n'
+        "Allowed intents and params:\n"
+        "- weather: {\"location\": \"\"}\n"
+        "- wiki: {\"topic\": \"...\"}\n"
+        "- news: {\"topic\": \"\"}\n"
+        "- reminder_add: {\"title\": \"...\", \"time_text\": \"in 10 minutes\"}\n"
+        "- alarm_add: {\"title\": \"...\", \"time_text\": \"at 7:00 am\"}\n"
+        "- reminder_list: {}\n"
+        "- reminder_complete: {\"query\": \"...\"}\n"
+        "- reminder_delete: {\"query\": \"...\"}\n"
+        "- volume_set: {\"level\": 50}\n"
+        "- volume_adjust: {\"delta\": 10}\n"
+        "- volume_mute: {}\n"
+        "- volume_unmute: {}\n"
+        "- volume_get: {}\n"
+        "- file_search: {\"query\": \"...\", \"extension\": null, \"folder\": null}\n"
+        "- routine_run: {\"name\": \"...\"}\n"
+        "Return ONLY valid JSON."
+    )
+
+    def __init__(self, provider: str = "auto", gemini_key: str = "", openai_key: str = "") -> None:
+        self.provider = provider
+        self.gemini_key = gemini_key.strip()
+        self.openai_key = openai_key.strip()
+
+    @property
+    def is_available(self) -> bool:
+        if self.provider == "local":
+            return False
+        if self.provider == "gemini":
+            return bool(self.gemini_key)
+        if self.provider == "openai":
+            return bool(self.openai_key)
+        return bool(self.gemini_key or self.openai_key)
+
+    def plan(self, user_text: str) -> tuple[list[ParsedIntent], str | None]:
+        """Use Gemini or OpenAI to parse complex natural language into ParsedIntents."""
+        if not self.is_available:
+            return [], None
+
+        raw_json = ""
+        if (self.provider in ("auto", "gemini")) and self.gemini_key:
+            raw_json = self._call_gemini(user_text)
+        elif (self.provider in ("auto", "openai")) and self.openai_key:
+            raw_json = self._call_openai(user_text)
+
+        if not raw_json:
+            return [], None
+
+        # Strip markdown fences if present
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json.strip(), flags=re.IGNORECASE)
+        data = json.loads(cleaned)
+        intents: list[ParsedIntent] = []
+        for item in data.get("tasks", []):
+            intent_name = str(item.get("intent", "")).strip()
+            params = dict(item.get("params") or {})
+            if intent_name in ("reminder_add", "alarm_add") and "time_text" in params:
+                due, _ = parse_natural_time(str(params.pop("time_text")))
+                params["due_at"] = due.isoformat(timespec="seconds") if due else None
+            if intent_name:
+                intents.append(ParsedIntent(intent=intent_name, raw_text=user_text, params=params))
+        return intents, data.get("reply")
+
+    def _call_gemini(self, user_text: str) -> str:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.5-flash:generateContent?key={self.gemini_key}"
+        )
+        payload = {
+            "contents": [
+                {"role": "user", "parts": [{"text": f"{self.SYSTEM_PROMPT}\n\nUser: {user_text}"}]}
+            ],
+            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+        }
+        resp = requests.post(url, json=payload, timeout=10.0)
+        resp.raise_for_status()
+        candidates = resp.json().get("candidates") or []
+        if not candidates:
+            return ""
+        parts = candidates[0].get("content", {}).get("parts") or []
+        return "".join(p.get("text", "") for p in parts)
+
+    def _call_openai(self, user_text: str) -> str:
+        url = "https://api.openai.com/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {self.openai_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": "gpt-4o-mini",
+            "temperature": 0.1,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": self.SYSTEM_PROMPT},
+                {"role": "user", "content": user_text},
+            ],
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=10.0)
+        resp.raise_for_status()
+        choices = resp.json().get("choices") or []
+        if not choices:
+            return ""
+        return choices[0].get("message", {}).get("content", "")
