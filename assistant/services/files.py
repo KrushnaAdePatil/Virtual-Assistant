@@ -122,3 +122,23 @@ class FileSearchService:
                 return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
             size /= 1024.0
         return f"{num_bytes} B"
+
+    @staticmethod
+    def open_file(path: str) -> None:
+        """Open a file with its default desktop application."""
+        target = Path(path)
+        if not target.exists():
+            raise FileNotFoundError(f"File not found: {path}")
+        if os.name == "nt":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
+
+    @staticmethod
+    def reveal_in_explorer(path: str) -> None:
+        """Open Windows Explorer with the file selected."""
+        target = Path(path)
+        if not target.exists():
+            raise FileNotFoundError(f"File not found: {path}")
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", str(target)])
