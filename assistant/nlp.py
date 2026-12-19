@@ -167,3 +167,56 @@ def parse_natural_time(text: str, now: datetime | None = None) -> tuple[datetime
 
     return None, working
 
+
+# ---------------------------------------------------------------------------
+# Compound Command Splitter
+# ---------------------------------------------------------------------------
+
+_ACTION_STARTERS = (
+    r"check|get|fetch|show|tell|what(?:'s| is)|how(?:'s| is)|who(?:'s| is)|"
+    r"search|look\s*up|wiki|wikipedia|weather|forecast|(?:[a-z]+\s+)?(?:news|headlines)|"
+    r"remind|add|set|create|schedule|wake|list|show|complete|done|dismiss|delete|cancel|remove|"
+    r"volume|turn|increase|decrease|raise|lower|mute|unmute|"
+    r"find|locate|open|reveal|run|start|activate|execute"
+)
+
+
+def split_commands(text: str) -> list[str]:
+    """Split a compound natural-language request into discrete task clauses.
+
+    Preserves quoted strings and avoids breaking internal phrases such as
+    '1 hour and 30 minutes' or 'search wikipedia for cats and dogs'.
+    """
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+
+    # Do not split routine creation statements—they keep their sub-commands intact
+    if re.match(r"^(?:create|add|save|make)\s+(?:a\s+)?(?:routine|workflow|macro)\b", cleaned, re.I):
+        return [cleaned]
+
+    # Mask quoted substrings before splitting
+    quotes: list[str] = []
+
+    def _mask(match: re.Match[str]) -> str:
+        quotes.append(match.group(0))
+        return f"__QUOTE_{len(quotes) - 1}__"
+
+    masked = re.sub(r'"[^"]*"|\'[^\']*\'', _mask, cleaned)
+
+    # First split on explicit clause separators: ; or ", and " or " then " or " and then "
+    # Only split on "and" when followed by an action verb/starter so we don't split noun phrases.
+    splitter = re.compile(
+        rf"\s*(?:;|\band\s+then\b|\bthen\b|,\s*(?:and\s+)?(?=(?:{_ACTION_STARTERS})\b)|\band\s+(?=(?:{_ACTION_STARTERS})\b))\s*",
+        re.IGNORECASE,
+    )
+    parts = [p.strip(" ,.") for p in splitter.split(masked) if p and p.strip(" ,.")]
+
+    restored: list[str] = []
+    for part in parts:
+        for idx, q in enumerate(quotes):
+            part = part.replace(f"__QUOTE_{idx}__", q)
+        if part:
+            restored.append(part)
+    return restored or [cleaned]
+
