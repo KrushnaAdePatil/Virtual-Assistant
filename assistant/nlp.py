@@ -220,3 +220,277 @@ def split_commands(text: str) -> list[str]:
             restored.append(part)
     return restored or [cleaned]
 
+
+# ---------------------------------------------------------------------------
+# Intent & Entity Parser (Local NLU)
+# ---------------------------------------------------------------------------
+
+
+class LocalCommandParser:
+    """Rule-based + pattern NLU parser for productivity desktop commands."""
+
+    def parse_single(self, text: str, known_routines: set[str] | list[str] | None = None) -> ParsedIntent:
+        raw = text.strip()
+        lower = raw.lower()
+        routine_names = {r.lower() for r in (known_routines or ())} | {
+            "morning briefing",
+            "focus mode",
+            "evening wrap-up",
+        }
+
+        # 1. Routine creation / deletion / listing / running
+        m_create_routine = re.match(
+            r"^(?:create|add|save|make)\s+(?:a\s+)?(?:routine|workflow|macro)\s+"
+            r"(?:named\s+|called\s+)?['\"]?([a-zA-Z0-9 _-]+?)['\"]?\s+(?:to|that|:)\s+(.+)$",
+            raw,
+            re.IGNORECASE,
+        )
+        if m_create_routine:
+            name = m_create_routine.group(1).strip()
+            body = m_create_routine.group(2).strip()
+            cmds = split_commands(body)
+            return ParsedIntent("routine_create", raw, {"name": name, "commands": cmds})
+
+        if re.match(r"^(?:list|show|what\s+are)\s+(?:my\s+)?(?:routines|workflows|macros|automations)\b", lower):
+            return ParsedIntent("routine_list", raw)
+
+        m_del_routine = re.match(
+            r"^(?:delete|remove)\s+(?:the\s+)?(?:routine|workflow|macro)\s+['\"]?(.+?)['\"]?$",
+            raw,
+            re.IGNORECASE,
+        )
+        if m_del_routine:
+            return ParsedIntent("routine_delete", raw, {"name": m_del_routine.group(1).strip()})
+
+        m_run_routine = re.match(
+            r"^(?:run|start|activate|execute|launch)\s+(?:the\s+)?(?:routine|workflow|macro)?\s*['\"]?(.+?)['\"]?(?:\s+(?:routine|workflow|macro))?$",
+            raw,
+            re.IGNORECASE,
+        )
+        if m_run_routine:
+            candidate = re.sub(
+                r"\b(?:routine|workflow|macro)\b", "", m_run_routine.group(1), flags=re.I
+            ).strip()
+            has_keyword = any(kw in lower for kw in ("routine", "workflow", "macro"))
+            if has_keyword or candidate.lower() in routine_names:
+                return ParsedIntent("routine_run", raw, {"name": candidate})
+
+        if lower == "start my day":
+            return ParsedIntent("routine_run", raw, {"name": "morning briefing"})
+        if lower in routine_names:
+            return ParsedIntent("routine_run", raw, {"name": lower})
+
+        # 2. Reminders & Alarms management (list, complete, delete)
+        if re.search(r"\b(?:list|show|what\s+are|check|view|get)\b.*\b(?:reminders?|alarms?)\b", lower) or lower in (
+            "reminders",
+            "alarms",
+            "my reminders",
+            "my alarms",
+        ):
+            return ParsedIntent("reminder_list", raw)
+
+        m_complete = re.match(
+            r"^(?:complete|finish|mark\s+done|dismiss|snooze|check\s+off)\s+(?:the\s+)?(?:reminder|alarm)?\s*(?:#?\s*)?(.+)$",
+            raw,
+            re.IGNORECASE,
+        )
+        if m_complete:
+            return ParsedIntent("reminder_complete", raw, {"query": m_complete.group(1).strip()})
+
+        m_delete_rem = re.match(
+            r"^(?:delete|remove|cancel|clear)\s+(?:the\s+)?(?:reminder|alarm)\s*(?:#?\s*)?(.+)$",
+            raw,
+            re.IGNORECASE,
+        )
+        if m_delete_rem:
+            return ParsedIntent("reminder_delete", raw, {"query": m_delete_rem.group(1).strip()})
+
+        # 3. Alarm / Reminder creation
+        is_alarm = bool(re.search(r"\b(alarm|wake\s+me)\b", lower))
+        is_reminder = bool(re.search(r"\b(remind|reminder)\b", lower))
+        if is_alarm or is_reminder:
+            kind = "alarm" if is_alarm else "reminder"
+            due, remainder = parse_natural_time(raw)
+            title = self._extract_reminder_title(remainder, kind=kind)
+            return ParsedIntent(
+                f"{kind}_add",
+                raw,
+                {"title": title, "due_at": due.isoformat(timespec="seconds") if due else None},
+            )
+
+        # 4. System Volume Controls
+        if re.search(r"\bunmute\b", lower):
+            return ParsedIntent("volume_unmute", raw)
+        if re.search(r"\bmute\b", lower) and not re.search(r"\bunmute\b", lower):
+            return ParsedIntent("volume_mute", raw)
+
+        if re.search(r"\bvolume\b|\baudio\b|\bsound\b|\blouder\b|\bquieter\b|\bsofter\b", lower):
+            if re.search(r"\b(?:what(?:'s| is)|check|current|get|show)\b", lower) and not re.search(
+                r"\b(?:set|to|up|down|increase|decrease|raise|lower)\b", lower
+            ):
+                return ParsedIntent("volume_get", raw)
+
+            m_delta = re.search(
+                r"\b(?:up|increase|raise|louder|higher)\b(?:\s+by)?\s*(\d+)?", lower
+            )
+            if m_delta:
+                amount = int(m_delta.group(1)) if m_delta.group(1) else 10
+                return ParsedIntent("volume_adjust", raw, {"delta": amount})
+
+            m_down = re.search(
+                r"\b(?:down|decrease|lower|quieter|softer|reduce)\b(?:\s+by)?\s*(\d+)?", lower
+            )
+            if m_down:
+                amount = int(m_down.group(1)) if m_down.group(1) else 10
+                return ParsedIntent("volume_adjust", raw, {"delta": -amount})
+
+            m_exact = re.search(r"\b(\d{1,3})\s*%?", lower)
+            if m_exact:
+                return ParsedIntent("volume_set", raw, {"level": int(m_exact.group(1))})
+
+            return ParsedIntent("volume_get", raw)
+
+        # 5. File Open / Reveal from recent results
+        m_reveal = re.match(
+            r"^(?:reveal|show\s+in\s+explorer|locate\s+folder)\s+(?:file\s+)?#?(\d+)$",
+            lower,
+        )
+        if m_reveal:
+            return ParsedIntent("file_open", raw, {"index": int(m_reveal.group(1)), "reveal": True})
+
+        m_open_file = re.match(r"^open\s+(?:the\s+)?(?:file\s+)?#?(\d+|first|second|third)$", lower)
+        if m_open_file:
+            token = m_open_file.group(1)
+            idx_map = {"first": 1, "second": 2, "third": 3}
+            idx = idx_map.get(token) or int(token)
+            return ParsedIntent("file_open", raw, {"index": idx, "reveal": False})
+
+        # 6. File Lookup
+        file_trigger = re.match(
+            r"^(?:find|search\s+(?:for\s+)?(?:files?|documents?)?|look\s*up\s+(?:files?|documents?)?|locate)\s+(.+)$",
+            raw,
+            re.IGNORECASE,
+        )
+        if file_trigger or re.search(r"(?:\b(?:files?|folders?|documents?|pdfs?)\b|\*\.[a-z0-9]{1,5}\b)", lower):
+            if re.search(r"\b(find|locate|search|look\s*up|files?|documents?)\b", lower) and not re.search(
+                r"\b(wikipedia|wiki|news|weather)\b", lower
+            ):
+                params = self._extract_file_query(raw)
+                return ParsedIntent("file_search", raw, params)
+
+        # 7. Explicit Wikipedia Summaries (must precede generic news/weather keywords)
+        wiki_match = re.match(
+            r"^(?:(?:search|look\s*up|check)\s+)?(?:on\s+)?(?:wikipedia|wiki)\s+(?:for\s+|about\s+)?(.+)$",
+            raw,
+            re.IGNORECASE,
+        )
+        if wiki_match:
+            return ParsedIntent("wiki", raw, {"topic": wiki_match.group(1).strip(" ?.")})
+
+        # 8. Weather
+        if re.search(r"\b(weather|forecast|temperature|rain|raining|sunny|humid|climate)\b", lower):
+            city = self._extract_weather_city(raw)
+            return ParsedIntent("weather", raw, {"location": city})
+
+        # 9. News Headlines
+        if re.search(r"\b(news|headlines?|breaking|current\s+events)\b", lower):
+            topic = self._extract_news_topic(raw)
+            return ParsedIntent("news", raw, {"topic": topic})
+
+        qa_match = re.match(
+            r"^(?:who\s+is|who\s+was|what\s+is|what\s+are|tell\s+me\s+about|explain|define|summarize)\s+(.+)$",
+            raw,
+            re.IGNORECASE,
+        )
+        if qa_match:
+            topic = qa_match.group(1).strip(" ?.")
+            # Avoid stealing "what is the time" or "what is my volume"
+            if re.search(r"\b(time|date|day|today)\b", topic.lower()) and len(topic.split()) <= 4:
+                return ParsedIntent("time_now", raw)
+            return ParsedIntent("wiki", raw, {"topic": topic})
+
+        # 10. Current time / date
+        if re.search(r"\b(what\s+time|current\s+time|what(?:'s| is)\s+today(?:'s)?\s+date|date\s+today)\b", lower):
+            return ParsedIntent("time_now", raw)
+
+        # 11. Help
+        if re.match(r"^(?:help|commands|what\s+can\s+you\s+do|capabilities|\?)$", lower):
+            return ParsedIntent("help", raw)
+
+        # 12. Conversational greetings / thanks
+        if re.match(r"^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|howdy)\b", lower):
+            return ParsedIntent("greeting", raw)
+        if re.match(r"^(?:thanks?|thank\s+you|thx|awesome|great|nice)\b", lower):
+            return ParsedIntent("gratitude", raw)
+
+        return ParsedIntent("unknown", raw, confidence=0.3)
+
+    @staticmethod
+    def _extract_reminder_title(text: str, kind: str) -> str:
+        cleaned = text.strip()
+        patterns = [
+            r"^(?:please\s+)?remind\s+me\s+(?:to\s+|about\s+|that\s+)?",
+            r"^(?:please\s+)?(?:set|add|create|schedule)\s+(?:a\s+|an\s+)?(?:reminder|alarm)\s+(?:to\s+|for\s+|about\s+)?",
+            r"^(?:wake\s+me\s+up)\s*(?:to\s+|for\s+)?",
+        ]
+        for pat in patterns:
+            cleaned = re.sub(pat, "", cleaned, flags=re.IGNORECASE).strip()
+        cleaned = re.sub(r"^(?:to|for|about)\s+", "", cleaned, flags=re.IGNORECASE).strip(" .,-")
+        if not cleaned:
+            return "Alarm" if kind == "alarm" else "Reminder"
+        return cleaned[0].upper() + cleaned[1:]
+
+    @staticmethod
+    def _extract_weather_city(text: str) -> str:
+        m = re.search(
+            r"\b(?:in|for|at)\s+([a-zA-Z][a-zA-Z\s,.-]{1,40}?)(?:\s+(?:right\s+now|today|please|now))?$",
+            text.strip(" ?!."),
+            re.IGNORECASE,
+        )
+        if m:
+            candidate = m.group(1).strip(" ?.!,").strip()
+            if candidate.lower() not in ("today", "now", "right now", "my area", "here"):
+                return candidate
+        return ""
+
+    @staticmethod
+    def _extract_news_topic(text: str) -> str:
+        lower = text.lower()
+        for known in ("technology", "tech", "world", "science", "business", "sports", "health", "entertainment"):
+            if re.search(rf"\b{known}\b", lower):
+                return known
+        m = re.search(r"\b(?:about|on|for)\s+(.+)$", text.strip(" ?!."), re.IGNORECASE)
+        if m:
+            candidate = m.group(1).strip()
+            if candidate.lower() not in ("today", "now", "the world"):
+                return candidate
+        return ""
+
+    @staticmethod
+    def _extract_file_query(text: str) -> dict[str, str | None]:
+        cleaned = text.strip()
+        location_hint = None
+        m_dir = re.search(r"\b(?:in|on|inside)\s+(desktop|documents|downloads)\b", cleaned, re.IGNORECASE)
+        if m_dir:
+            location_hint = m_dir.group(1).lower()
+            cleaned = (cleaned[: m_dir.start()] + " " + cleaned[m_dir.end() :]).strip()
+
+        cleaned = re.sub(
+            r"^(?:please\s+)?(?:find|search\s+(?:for\s+)?|look\s*up\s+|locate\s+)(?:my\s+)?(?:files?|documents?)?\s*(?:named\s+|called\s+)?",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        ).strip(" ?.")
+
+        ext_match = re.search(r"\b(pdf|docx?|xlsx?|pptx?|txt|py|md|png|jpg|csv|zip)\b", cleaned, re.IGNORECASE)
+        extension = None
+        if ext_match and len(cleaned.split()) > 1 and not cleaned.startswith("*."):
+            ext_word = ext_match.group(1).lower()
+            # Only treat as extension filter if not part of explicit filename like "report.pdf"
+            if f".{ext_word}" not in cleaned.lower():
+                extension = ext_word
+                cleaned = re.sub(rf"\b{re.escape(ext_match.group(1))}\b", "", cleaned, flags=re.IGNORECASE).strip()
+
+        cleaned = re.sub(r"\b(?:files?|documents?)\b", "", cleaned, flags=re.IGNORECASE).strip()
+        return {"query": cleaned, "extension": extension, "folder": location_hint}
+
