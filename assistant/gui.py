@@ -250,3 +250,110 @@ class VirtualAssistantApp(ctk.CTk):
         self.cmd_entry.bind("<Return>", lambda _e: self._on_submit())
 
         self.send_btn = ctk.CTkButton(
+            input_row, text="Send", width=96, height=44, font=ctk.CTkFont(weight="bold"), command=self._on_submit
+        )
+        self.send_btn.grid(row=0, column=1)
+
+    def _post_welcome(self) -> None:
+        llm_note = (
+            "LLM Planner active"
+            if self.engine.llm.is_available
+            else "Local AI/NLP engine active (optional Gemini/OpenAI key supported in Settings)"
+        )
+        self._append_message(
+            "Aria",
+            f"Hello! I'm Aria, your desktop productivity assistant ({llm_note}).\n\n"
+            "Try asking me for real-time weather, Wikipedia summaries, news headlines, reminders, "
+            "alarms, system volume changes, file lookups, or chain multiple commands together!",
+            kind="assistant",
+        )
+        self._render_suggestions(["Morning briefing", "What's the weather?", "Top tech news", "Help"])
+
+    def _append_message(self, sender: str, body: str, kind: str = "assistant") -> None:
+        row_idx = len(self.chat_scroll.winfo_children())
+        if kind == "user":
+            fg = ("#2563eb", "#1d4ed8")
+            txt_color = "white"
+            anchor = "e"
+            padx = (120, 10)
+        elif kind == "alert":
+            fg = ("#f59e0b", "#b45309")
+            txt_color = ("gray10", "white")
+            anchor = "w"
+            padx = (10, 80)
+        else:
+            fg = ("#e5e7eb", "#1f2937")
+            txt_color = ("gray10", "gray95")
+            anchor = "w"
+            padx = (10, 80)
+
+        bubble = ctk.CTkFrame(self.chat_scroll, fg_color=fg, corner_radius=12)
+        bubble.grid(row=row_idx, column=0, sticky=anchor, padx=padx, pady=6)
+
+        ts = datetime.now().strftime("%I:%M %p")
+        header_color = "gray90" if kind == "user" else ("gray35", "gray70")
+        ctk.CTkLabel(
+            bubble,
+            text=f"{sender} • {ts}",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=header_color,
+        ).pack(anchor="w", padx=12, pady=(8, 2))
+
+        msg_lbl = ctk.CTkLabel(
+            bubble,
+            text=body,
+            justify="left",
+            wraplength=580,
+            font=ctk.CTkFont(size=13),
+            text_color=txt_color,
+        )
+        msg_lbl.pack(anchor="w", padx=12, pady=(0, 10))
+
+        self.after(40, lambda: self.chat_scroll._parent_canvas.yview_moveto(1.0))
+
+    def _render_suggestions(self, suggestions: list[str]) -> None:
+        for child in self.suggestions_frame.winfo_children():
+            child.destroy()
+        for item in suggestions[:4]:
+            ctk.CTkButton(
+                self.suggestions_frame,
+                text=item,
+                height=26,
+                corner_radius=13,
+                fg_color="transparent",
+                border_width=1,
+                text_color=("gray20", "gray85"),
+                command=lambda c=item: self.send_command(c),
+            ).pack(side="left", padx=(0, 6))
+
+    def _on_submit(self) -> None:
+        text = self.cmd_entry.get().strip()
+        if not text or self._busy:
+            return
+        self.cmd_entry.delete(0, tk.END)
+        self.send_command(text)
+
+    def send_command(self, text: str) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self.send_btn.configure(state="disabled")
+        self.status_label.configure(text="Working...")
+        self._append_message("You", text, kind="user")
+
+        def _worker() -> None:
+            response = self.engine.handle(text)
+            self.after(0, lambda: self._on_command_done(response))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_command_done(self, response: AssistantResponse) -> None:
+        self._busy = False
+        self.send_btn.configure(state="normal")
+        self.status_label.configure(text="Ready")
+        tag = "Aria (AI)" if response.used_llm else "Aria"
+        self._append_message(tag, response.message, kind="assistant")
+        self._render_suggestions(response.suggestions)
+        self._refresh_sidebar()
+        self._sync_volume_widget()
+
