@@ -357,3 +357,129 @@ class VirtualAssistantApp(ctk.CTk):
         self._refresh_sidebar()
         self._sync_volume_widget()
 
+    def _refresh_sidebar(self) -> None:
+        # Routines
+        for w in self.routines_list_frame.winfo_children():
+            w.destroy()
+        for routine in self.engine.storage.list_routines():
+            ctk.CTkButton(
+                self.routines_list_frame,
+                text=f"▶  {routine.name.title()}",
+                anchor="w",
+                height=28,
+                fg_color=("gray82", "gray26"),
+                text_color=("gray10", "gray95"),
+                hover_color=("gray72", "gray34"),
+                command=lambda name=routine.name: self.send_command(f"run {name}"),
+            ).pack(fill="x", pady=2)
+
+        # Reminders & Alarms
+        for w in self.reminders_scroll.winfo_children():
+            w.destroy()
+        items = self.engine.storage.list_reminders(include_completed=False)
+        if not items:
+            ctk.CTkLabel(
+                self.reminders_scroll,
+                text="No active reminders or alarms.",
+                text_color=("gray45", "gray65"),
+                font=ctk.CTkFont(size=12),
+            ).pack(anchor="w", padx=6, pady=6)
+            return
+
+        for item in items:
+            row = ctk.CTkFrame(self.reminders_scroll, corner_radius=8)
+            row.pack(fill="x", padx=2, pady=3)
+            due_str = item.due_datetime().strftime("%b %d, %I:%M %p")
+            badge = "⏰" if item.kind == "alarm" else "📌"
+            info = ctk.CTkLabel(
+                row,
+                text=f"{badge} {item.title}\n    {due_str}",
+                justify="left",
+                wraplength=185,
+                font=ctk.CTkFont(size=12),
+            )
+            info.pack(side="left", padx=8, pady=6)
+            ctk.CTkButton(
+                row,
+                text="✓",
+                width=28,
+                height=28,
+                command=lambda item_id=item.id: self._complete_item(item_id),
+            ).pack(side="right", padx=6)
+
+    def _complete_item(self, item_id: str) -> None:
+        self.engine.storage.complete_reminder(item_id)
+        self._refresh_sidebar()
+
+    def _sync_volume_widget(self) -> None:
+        def _fetch() -> None:
+            try:
+                st = self.engine.volume.get_status()
+                self.after(0, lambda: self._apply_volume_ui(int(st["volume"]), bool(st["muted"])))
+            except Exception:
+                pass
+
+        threading.Thread(target=_fetch, daemon=True).start()
+
+    def _apply_volume_ui(self, level: int, muted: bool) -> None:
+        self._slider_updating = True
+        self.vol_slider.set(level)
+        self._slider_updating = False
+        self.vol_pct_label.configure(text=f"{level}% (Muted)" if muted else f"{level}%")
+        self.mute_btn.configure(text="Unmute Audio" if muted else "Mute Audio")
+
+    def _on_volume_slider(self, value: float) -> None:
+        if self._slider_updating:
+            return
+        level = int(round(value))
+        self.vol_pct_label.configure(text=f"{level}%")
+
+        def _apply() -> None:
+            try:
+                st = self.engine.volume.set_volume(level)
+                self.after(0, lambda: self._apply_volume_ui(int(st["volume"]), bool(st["muted"])))
+            except Exception:
+                pass
+
+        threading.Thread(target=_apply, daemon=True).start()
+
+    def _toggle_mute(self) -> None:
+        def _apply() -> None:
+            try:
+                cur = self.engine.volume.get_status()
+                st = self.engine.volume.set_mute(not bool(cur["muted"]))
+                self.after(0, lambda: self._apply_volume_ui(int(st["volume"]), bool(st["muted"])))
+            except Exception:
+                pass
+
+        threading.Thread(target=_apply, daemon=True).start()
+
+    def _on_reminder_due_threadsafe(self, item: ReminderItem) -> None:
+        self.after(0, lambda: self._show_due_alert(item))
+
+    def _show_due_alert(self, item: ReminderItem) -> None:
+        label = "Alarm" if item.kind == "alarm" else "Reminder"
+        self._append_message(f"{label} Due!", f"⏰ {item.title}", kind="alert")
+        self._refresh_sidebar()
+
+    def _open_settings(self) -> None:
+        SettingsDialog(self, self.engine.config, on_save=self._on_settings_saved)
+
+    def _on_settings_saved(self, cfg: AssistantConfig) -> None:
+        self.engine.reload_config(cfg)
+        ctk.set_appearance_mode(cfg.appearance_mode)
+        self.status_label.configure(text="Settings saved")
+
+    def _tick_clock(self) -> None:
+        self.clock_label.configure(text=datetime.now().strftime("%a, %b %d • %I:%M:%S %p"))
+        self.after(1000, self._tick_clock)
+
+    def _on_close(self) -> None:
+        self.scheduler.stop()
+        self.destroy()
+
+
+def launch_gui() -> None:
+    """Launch the CustomTkinter desktop assistant application."""
+    app = VirtualAssistantApp()
+    app.mainloop()
