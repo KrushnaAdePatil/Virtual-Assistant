@@ -99,3 +99,154 @@ class SettingsDialog(ctk.CTkToplevel):
         self.config.save()
         self.on_save(self.config)
         self.destroy()
+
+
+class VirtualAssistantApp(ctk.CTk):
+    """Main desktop window for the Virtual Assistant."""
+
+    def __init__(self, engine: AssistantEngine | None = None) -> None:
+        super().__init__()
+        self.engine = engine or AssistantEngine()
+        ctk.set_appearance_mode(self.engine.config.appearance_mode)
+        ctk.set_default_color_theme("blue")
+
+        self.title("Aria — AI Desktop Virtual Assistant")
+        self.geometry("1100x720")
+        self.minsize(900, 600)
+
+        self._busy = False
+        self._slider_updating = False
+
+        self.scheduler = ReminderScheduler(
+            storage=self.engine.storage,
+            notifier=self.engine.notifier,
+            on_due=self._on_reminder_due_threadsafe,
+        )
+
+        self._build_layout()
+        self._refresh_sidebar()
+        self._sync_volume_widget()
+        self._post_welcome()
+        self._tick_clock()
+        self.scheduler.start()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _build_layout(self) -> None:
+        self.grid_columnconfigure(0, weight=0)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        # ---- Left Sidebar ----
+        self.sidebar = ctk.CTkFrame(self, width=300, corner_radius=0)
+        self.sidebar.grid(row=0, column=0, sticky="nsew")
+        self.sidebar.grid_propagate(False)
+
+        header = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        header.pack(fill="x", padx=16, pady=(16, 8))
+        ctk.CTkLabel(
+            header, text="Aria Assistant", font=ctk.CTkFont(size=22, weight="bold")
+        ).pack(anchor="w")
+        self.clock_label = ctk.CTkLabel(
+            header, text="", font=ctk.CTkFont(size=12), text_color=("gray40", "gray70")
+        )
+        self.clock_label.pack(anchor="w", pady=(2, 0))
+
+        # System Volume Card
+        vol_card = ctk.CTkFrame(self.sidebar, corner_radius=10)
+        vol_card.pack(fill="x", padx=14, pady=(6, 10))
+        vol_top = ctk.CTkFrame(vol_card, fg_color="transparent")
+        vol_top.pack(fill="x", padx=12, pady=(10, 4))
+        ctk.CTkLabel(vol_top, text="System Volume", font=ctk.CTkFont(weight="bold")).pack(side="left")
+        self.vol_pct_label = ctk.CTkLabel(vol_top, text="--%")
+        self.vol_pct_label.pack(side="right")
+
+        self.vol_slider = ctk.CTkSlider(vol_card, from_=0, to=100, number_of_steps=100, command=self._on_volume_slider)
+        self.vol_slider.pack(fill="x", padx=12, pady=(4, 6))
+
+        self.mute_btn = ctk.CTkButton(
+            vol_card, text="Mute Audio", height=28, fg_color=("gray75", "gray28"), command=self._toggle_mute
+        )
+        self.mute_btn.pack(fill="x", padx=12, pady=(0, 10))
+
+        # Quick Routines Card
+        routines_card = ctk.CTkFrame(self.sidebar, corner_radius=10)
+        routines_card.pack(fill="x", padx=14, pady=(0, 10))
+        ctk.CTkLabel(
+            routines_card, text="Automation Routines", font=ctk.CTkFont(weight="bold")
+        ).pack(anchor="w", padx=12, pady=(10, 6))
+        self.routines_list_frame = ctk.CTkFrame(routines_card, fg_color="transparent")
+        self.routines_list_frame.pack(fill="x", padx=10, pady=(0, 10))
+
+        # Active Reminders & Alarms Card
+        rem_card = ctk.CTkFrame(self.sidebar, corner_radius=10)
+        rem_card.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+        ctk.CTkLabel(
+            rem_card, text="Reminders & Alarms", font=ctk.CTkFont(weight="bold")
+        ).pack(anchor="w", padx=12, pady=(10, 4))
+        self.reminders_scroll = ctk.CTkScrollableFrame(rem_card, fg_color="transparent")
+        self.reminders_scroll.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+
+        # Sidebar Footer
+        footer = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        footer.pack(fill="x", padx=14, pady=(0, 14))
+        ctk.CTkButton(footer, text="Settings", height=32, command=self._open_settings).pack(fill="x")
+
+        # ---- Main Conversation Area ----
+        main_pane = ctk.CTkFrame(self, fg_color="transparent")
+        main_pane.grid(row=0, column=1, sticky="nsew", padx=16, pady=16)
+        main_pane.grid_rowconfigure(1, weight=1)
+        main_pane.grid_columnconfigure(0, weight=1)
+
+        # Top quick-action bar
+        top_bar = ctk.CTkFrame(main_pane, fg_color="transparent")
+        top_bar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        quick_prompts = [
+            ("Weather", "What is the weather?"),
+            ("Top News", "Top news headlines"),
+            ("Tech News", "Tech news headlines"),
+            ("Reminders", "List my reminders"),
+            ("Help", "Help"),
+        ]
+        for label, cmd in quick_prompts:
+            ctk.CTkButton(
+                top_bar,
+                text=label,
+                height=30,
+                width=90,
+                corner_radius=16,
+                fg_color=("gray82", "gray24"),
+                text_color=("gray10", "gray95"),
+                hover_color=("gray72", "gray32"),
+                command=lambda c=cmd: self.send_command(c),
+            ).pack(side="left", padx=(0, 6))
+
+        self.status_label = ctk.CTkLabel(
+            top_bar, text="Ready", font=ctk.CTkFont(size=12), text_color=("gray45", "gray65")
+        )
+        self.status_label.pack(side="right", padx=(8, 0))
+
+        # Chat timeline
+        self.chat_scroll = ctk.CTkScrollableFrame(main_pane, corner_radius=12)
+        self.chat_scroll.grid(row=1, column=0, sticky="nsew")
+        self.chat_scroll.grid_columnconfigure(0, weight=1)
+
+        # Follow-up suggestions strip
+        self.suggestions_frame = ctk.CTkFrame(main_pane, fg_color="transparent", height=34)
+        self.suggestions_frame.grid(row=2, column=0, sticky="ew", pady=(8, 4))
+
+        # Input row
+        input_row = ctk.CTkFrame(main_pane, fg_color="transparent")
+        input_row.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        input_row.grid_columnconfigure(0, weight=1)
+
+        self.cmd_entry = ctk.CTkEntry(
+            input_row,
+            height=44,
+            font=ctk.CTkFont(size=14),
+            placeholder_text="Ask anything... e.g. 'Weather in Tokyo, set volume to 40%, and remind me in 10 mins to stretch'",
+        )
+        self.cmd_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self.cmd_entry.bind("<Return>", lambda _e: self._on_submit())
+
+        self.send_btn = ctk.CTkButton(
