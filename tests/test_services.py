@@ -98,3 +98,24 @@ def test_news_service_parses_rss():
     assert len(items) == 2
     assert items[0]["title"] == "AI Breakthrough Announced"
     assert items[0]["source"] == "TechDaily"
+    assert items[1]["source"] == "WorldWire"
+
+
+def test_file_search_service(tmp_path):
+    (tmp_path / "resume_2026.pdf").write_text("pdf content", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
+    sub = tmp_path / "projects"
+    sub.mkdir()
+    (sub / "budget_plan.xlsx").write_text("xlsx", encoding="utf-8")
+    ignored = tmp_path / "node_modules"
+    ignored.mkdir()
+    (ignored / "resume_fake.pdf").write_text("skip", encoding="utf-8")
+
+    svc = FileSearchService(search_roots=[str(tmp_path)])
+    pdfs = svc.search("resume", extension="pdf")
+    assert len(pdfs) == 1
+    assert pdfs[0]["name"] == "resume_2026.pdf"
+
+    globbed = svc.search("*.xlsx")
+    assert len(globbed) == 1
+    assert globbed[0]["name"] == "budget_plan.xlsx"
