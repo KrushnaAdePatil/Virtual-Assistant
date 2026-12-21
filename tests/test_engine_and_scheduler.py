@@ -87,3 +87,17 @@ def test_multitask_command_and_persistence(tmp_path):
     assert len(items) == 1
     assert items[0].title == "Join standup"
 
+
+def test_custom_routine_creation_and_execution(tmp_path):
+    engine, _, _ = _make_engine(tmp_path)
+
+    create_resp = engine.handle(
+        "create routine 'deep work' to set volume to 15% and remind me in 25 minutes to take a break"
+    )
+    assert create_resp.results[0].success
+
+    run_resp = engine.handle("run deep work")
+    assert run_resp.results[0].success
+    assert "15%" in run_resp.message
+    assert "Take a break" in run_resp.message
+
