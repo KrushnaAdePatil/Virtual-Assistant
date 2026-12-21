@@ -27,3 +27,63 @@ def test_parse_natural_time_clock_and_rollover():
     due_morning, _ = parse_natural_time("wake me up at 7:00 am", now=ref)
     assert due_morning == datetime(2026, 12, 16, 7, 0, 0)
 
+
+def test_split_commands_preserves_durations_and_quotes():
+    parts = split_commands(
+        "Check weather in Tokyo, set volume to 40%, and remind me in 1 hour and 30 minutes to stretch"
+    )
+    assert len(parts) == 3
+    assert parts[0] == "Check weather in Tokyo"
+    assert parts[1] == "set volume to 40%"
+    assert parts[2] == "remind me in 1 hour and 30 minutes to stretch"
+
+    routine_cmd = "create routine 'study' to mute volume and remind me in 25 minutes to break"
+    assert split_commands(routine_cmd) == [routine_cmd]
+
+    five_parts = split_commands(
+        "Check weather in London, wikipedia Ada Lovelace, tech news headlines, check volume, and find README.md"
+    )
+    assert five_parts == [
+        "Check weather in London",
+        "wikipedia Ada Lovelace",
+        "tech news headlines",
+        "check volume",
+        "find README.md",
+    ]
+
+
+def test_local_parser_intents():
+    p = LocalCommandParser()
+
+    w = p.parse_single("What's the weather in Bengaluru?")
+    assert w.intent == "weather"
+    assert w.params["location"] == "Bengaluru"
+
+    wk = p.parse_single("Wikipedia Alan Turing")
+    assert wk.intent == "wiki"
+    assert wk.params["topic"] == "Alan Turing"
+
+    nw = p.parse_single("Show me latest tech news")
+    assert nw.intent == "news"
+    assert nw.params["topic"] == "tech"
+
+    vs = p.parse_single("Set volume to 65%")
+    assert vs.intent == "volume_set"
+    assert vs.params["level"] == 65
+
+    va = p.parse_single("Turn volume down by 15")
+    assert va.intent == "volume_adjust"
+    assert va.params["delta"] == -15
+
+    vm = p.parse_single("mute audio")
+    assert vm.intent == "volume_mute"
+
+    fs = p.parse_single("find resume pdf in Documents")
+    assert fs.intent == "file_search"
+    assert fs.params["query"] == "resume"
+    assert fs.params["extension"] == "pdf"
+    assert fs.params["folder"] == "documents"
+
+    fo = p.parse_single("open file 2")
+    assert fo.intent == "file_open"
+    assert fo.params["index"] == 2
