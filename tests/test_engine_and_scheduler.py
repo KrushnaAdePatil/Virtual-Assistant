@@ -101,3 +101,26 @@ def test_custom_routine_creation_and_execution(tmp_path):
     assert "15%" in run_resp.message
     assert "Take a break" in run_resp.message
 
+
+def test_scheduler_fires_due_reminders_once(tmp_path):
+    _, storage, notifier = _make_engine(tmp_path)
+    past_due = (datetime.now() - timedelta(seconds=5)).isoformat(timespec="seconds")
+    future_due = (datetime.now() + timedelta(minutes=10)).isoformat(timespec="seconds")
+
+    r_due = storage.add_reminder(ReminderItem(title="Stretch now", due_at=past_due, kind="alarm"))
+    storage.add_reminder(ReminderItem(title="Later task", due_at=future_due, kind="reminder"))
+
+    fired_titles = []
+    scheduler = ReminderScheduler(
+        storage=storage,
+        notifier=notifier,
+        on_due=lambda item: fired_titles.append(item.title),
+    )
+
+    first = scheduler.check_once()
+    assert [it.id for it in first] == [r_due.id]
+    assert fired_titles == ["Stretch now"]
+
+    # Calling check_once again should NOT re-fire already triggered item
+    second = scheduler.check_once()
+    assert second == []
